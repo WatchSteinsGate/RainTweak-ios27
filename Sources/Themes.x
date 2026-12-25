@@ -271,36 +271,35 @@ BOOL isThemeLight(UIColor *color) {
     return luminance > 0.70;
 }
 
-static const NSInteger kRainKeyboardTintTag = 0x5241494E;
-
 static UIColor *getActiveKeyboardColor(void) {
     return getColor(@"KEYBOARD", @"semantic") ?: getColor(@"BACKGROUND_PRIMARY", @"semantic");
 }
 
-static void applyModernKeyboardTint(UIView *view, UIColor *color, CGFloat alpha) {
+static void applySafeLayerTint(UIView *view, UIColor *color, CGFloat alpha) {
     if (!view) return;
-
-    UIView *tintView = [view viewWithTag:kRainKeyboardTintTag];
-    if (!color) {
-        [tintView removeFromSuperview];
-        return;
+    @try {
+        if ([view isKindOfClass:[UIVisualEffectView class]]) {
+            UIVisualEffectView *effectView = (UIVisualEffectView *)view;
+            effectView.contentView.backgroundColor = color ? [color colorWithAlphaComponent:alpha] : [UIColor clearColor];
+        } else {
+            view.layer.backgroundColor = color ? [color colorWithAlphaComponent:alpha].CGColor : nil;
+        }
+    } @catch (NSException *e) {
+        BunnyLog(@"applySafeLayerTint failed on %@: %@", NSStringFromClass([view class]), e.reason);
     }
+}
 
-    if (!tintView) {
-        tintView = [[UIView alloc] initWithFrame:view.bounds];
-        tintView.tag = kRainKeyboardTintTag;
-        tintView.userInteractionEnabled = NO;
-        tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [view insertSubview:tintView atIndex:0];
-    } else if (view.subviews.firstObject != tintView) {
-        [view sendSubviewToBack:tintView];
+static void applySafeInterfaceStyle(UIView *view, UIColor *color) {
+    if (!view) return;
+    @try {
+        if (@available(iOS 13.0, *)) {
+            view.overrideUserInterfaceStyle = color
+                ? (isThemeLight(color) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark)
+                : UIUserInterfaceStyleUnspecified;
+        }
+    } @catch (NSException *e) {
+        BunnyLog(@"applySafeInterfaceStyle failed on %@: %@", NSStringFromClass([view class]), e.reason);
     }
-
-    tintView.frame = view.bounds;
-    tintView.backgroundColor = [color colorWithAlphaComponent:alpha];
-    tintView.layer.cornerRadius = view.layer.cornerRadius;
-    tintView.layer.maskedCorners = view.layer.maskedCorners;
-    tintView.clipsToBounds = YES;
 }
 
 @interface UIKeyboard : UIView
@@ -337,16 +336,12 @@ static void applyModernKeyboardTint(UIView *view, UIColor *color, CGFloat alpha)
 		%orig;
 		if (!isIOS26OrNewer()) return;
 
-		UIColor *color = getActiveKeyboardColor();
-		applyModernKeyboardTint(self, color, 0.72);
-	}
-
-	- (void)layoutSubviews {
-		%orig;
-		if (!isIOS26OrNewer()) return;
-
-		UIColor *color = getActiveKeyboardColor();
-		applyModernKeyboardTint(self, color, 0.72);
+		@try {
+			UIColor *color = getActiveKeyboardColor();
+			applySafeLayerTint(self, color, 0.45);
+		} @catch (NSException *e) {
+			BunnyLog(@"UIKBBackdropView didMoveToWindow error: %@", e.reason);
+		}
 	}
 	%end
 
@@ -354,39 +349,29 @@ static void applyModernKeyboardTint(UIView *view, UIColor *color, CGFloat alpha)
 	- (void)didMoveToWindow {
 		%orig;
 
-		UIColor *color = getActiveKeyboardColor();
+		@try {
+			UIColor *color = getActiveKeyboardColor();
 
-		if (isIOS26OrNewer()) {
-			[self setBackgroundColor:[UIColor clearColor]];
-			if (@available(iOS 13.0, *)) {
-				self.overrideUserInterfaceStyle = color
-					? (isThemeLight(color) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark)
-					: UIUserInterfaceStyleUnspecified;
+			if (isIOS26OrNewer()) {
+				applySafeInterfaceStyle(self, color);
+				applySafeLayerTint(self, color, 0.45);
+				return;
 			}
-			applyModernKeyboardTint(self, color, 0.65);
-			return;
-		}
 
-		[%c(UIKBRenderConfig) refreshKeyboard];
+			[%c(UIKBRenderConfig) refreshKeyboard];
 
-		if (originalKeyboardColor == nil) {
-			originalKeyboardColor = [self backgroundColor];
-		}
-		if (color != nil) {
-			[self setBackgroundColor:color];
-		} else {
-			[self setBackgroundColor:originalKeyboardColor];
+			if (originalKeyboardColor == nil) {
+				originalKeyboardColor = [self backgroundColor];
+			}
+			if (color != nil) {
+				[self setBackgroundColor:color];
+			} else {
+				[self setBackgroundColor:originalKeyboardColor];
+			}
+		} @catch (NSException *e) {
+			BunnyLog(@"UIKeyboard didMoveToWindow error: %@", e.reason);
 		}
 	}
-
-	- (void)layoutSubviews {
-		%orig;
-		if (!isIOS26OrNewer()) return;
-
-		UIColor *color = getActiveKeyboardColor();
-		applyModernKeyboardTint(self, color, 0.65);
-	}
-
 	%end
 
 	%hook UIKeyboardDockView
@@ -394,25 +379,25 @@ static void applyModernKeyboardTint(UIView *view, UIColor *color, CGFloat alpha)
 	- (void)didMoveToWindow {
 		%orig;
 
-		UIColor *color = getActiveKeyboardColor();
+		@try {
+			UIColor *color = getActiveKeyboardColor();
 
-		if (isIOS26OrNewer()) {
-			[self setBackgroundColor:[UIColor clearColor]];
-			if (@available(iOS 13.0, *)) {
-				self.overrideUserInterfaceStyle = color
-					? (isThemeLight(color) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark)
-					: UIUserInterfaceStyleUnspecified;
+			if (isIOS26OrNewer()) {
+				self.layer.backgroundColor = nil;
+				applySafeInterfaceStyle(self, color);
+				return;
 			}
-			return;
-		}
 
-		if (originalKeyboardColor == nil) {
-			originalKeyboardColor = [self backgroundColor];
-		}
-		if (color != nil) {
-			[self setBackgroundColor:color];
-		} else {
-			[self setBackgroundColor:originalKeyboardColor];
+			if (originalKeyboardColor == nil) {
+				originalKeyboardColor = [self backgroundColor];
+			}
+			if (color != nil) {
+				[self setBackgroundColor:color];
+			} else {
+				[self setBackgroundColor:originalKeyboardColor];
+			}
+		} @catch (NSException *e) {
+			BunnyLog(@"UIKeyboardDockView didMoveToWindow error: %@", e.reason);
 		}
 	}
 
@@ -443,33 +428,33 @@ static void applyModernKeyboardTint(UIView *view, UIColor *color, CGFloat alpha)
 	- (void)didMoveToWindow {
 		%orig;
 
-		UIColor *color = getActiveKeyboardColor();
+		@try {
+			UIColor *color = getActiveKeyboardColor();
 
-		if (isIOS26OrNewer()) {
-			[self setBackgroundColor:[UIColor clearColor]];
-			if (@available(iOS 13.0, *)) {
-				self.overrideUserInterfaceStyle = color
-					? (isThemeLight(color) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark)
-					: UIUserInterfaceStyleUnspecified;
+			if (isIOS26OrNewer()) {
+				self.layer.backgroundColor = nil;
+				applySafeInterfaceStyle(self, color);
+				return;
 			}
-			return;
-		}
 
-		if (originalKeyboardColor == nil) {
-			originalKeyboardColor = [self backgroundColor];
-		}
-		if (color != nil) {
-			[self setBackgroundColor:color];
-
-			for (UIView *subview in self.subviews) {
-				[subview setBackgroundColor:color];
+			if (originalKeyboardColor == nil) {
+				originalKeyboardColor = [self backgroundColor];
 			}
-		} else {
-			[self setBackgroundColor:originalKeyboardColor];
+			if (color != nil) {
+				[self setBackgroundColor:color];
 
-			for (UIView *subview in self.subviews) {
-				[subview setBackgroundColor:originalKeyboardColor];
+				for (UIView *subview in self.subviews) {
+					[subview setBackgroundColor:color];
+				}
+			} else {
+				[self setBackgroundColor:originalKeyboardColor];
+
+				for (UIView *subview in self.subviews) {
+					[subview setBackgroundColor:originalKeyboardColor];
+				}
 			}
+		} @catch (NSException *e) {
+			BunnyLog(@"TUIPredictionView didMoveToWindow error: %@", e.reason);
 		}
 	}
 	%end
@@ -479,25 +464,25 @@ static void applyModernKeyboardTint(UIView *view, UIColor *color, CGFloat alpha)
 	- (void)didMoveToWindow {
 		%orig;
 
-		UIColor *color = getActiveKeyboardColor();
+		@try {
+			UIColor *color = getActiveKeyboardColor();
 
-		if (isIOS26OrNewer()) {
-			if (@available(iOS 13.0, *)) {
-				self.overrideUserInterfaceStyle = color
-					? (isThemeLight(color) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark)
-					: UIUserInterfaceStyleUnspecified;
+			if (isIOS26OrNewer()) {
+				applySafeInterfaceStyle(self, color);
+				applySafeLayerTint(self, color, 0.45);
+				return;
 			}
-			applyModernKeyboardTint(self, color, 0.72);
-			return;
-		}
 
-		if (originalKeyboardColor == nil) {
-			originalKeyboardColor = [self backgroundColor];
-		}
-		if (color != nil) {
-			[self setBackgroundColor:color];
-		} else {
-			[self setBackgroundColor:originalKeyboardColor];
+			if (originalKeyboardColor == nil) {
+				originalKeyboardColor = [self backgroundColor];
+			}
+			if (color != nil) {
+				[self setBackgroundColor:color];
+			} else {
+				[self setBackgroundColor:originalKeyboardColor];
+			}
+		} @catch (NSException *e) {
+			BunnyLog(@"TUIEmojiSearchInputView didMoveToWindow error: %@", e.reason);
 		}
 	}
 	%end
