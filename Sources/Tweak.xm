@@ -214,6 +214,7 @@ static void injectPreBundle(jsi::Runtime &runtime)
         loaderObj.setProperty(runtime, "loaderName", jsi::String::createFromUtf8(runtime, "RainTweak"));
         loaderObj.setProperty(runtime, "loaderVersion", jsi::String::createFromUtf8(runtime, [PACKAGE_VERSION UTF8String]));
         loaderObj.setProperty(runtime, "hasThemeSupport", true);
+        loaderObj.setProperty(runtime, "keyboardThemeV2", true);
         loaderObj.setProperty(runtime, "storedTheme", jsi::Value::null());
         loaderObj.setProperty(runtime, "fontPatch", 2);
         runtime.global().setProperty(runtime, "__RAIN_LOADER__", loaderObj);

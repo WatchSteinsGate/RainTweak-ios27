@@ -162,8 +162,11 @@ NSDictionary* getSemantic() {
     NSNumber *spec = data[@"spec"];
     NSDictionary *semanticSource = nil;
 
-    if ([spec intValue] == 3 || !spec) {
-        semanticSource = theme[@"main"][@"semantic"];
+    if ([spec intValue] == 3) {
+        NSDictionary *mainDict = data[@"main"];
+        if ([mainDict isKindOfClass:[NSDictionary class]]) {
+            semanticSource = mainDict[@"semantic"];
+        }
     } else if ([spec intValue] == 2) {
         semanticSource = data[@"semanticColors"];
     } else if ([spec intValue] == 1 || !spec) {
@@ -186,11 +189,16 @@ NSDictionary* getSemantic() {
         id value = semanticSource[key];
         if ([value isKindOfClass:[NSArray class]]) {
             NSArray *arr = (NSArray *)value;
-            if (arr.count > mode) {
-                NSString *colorStr = arr[mode];
-                if ([colorStr isKindOfClass:[NSString class]]) {
-                    result[key] = colorStr;
-                }
+            id chosen = (arr.count > mode) ? arr[mode] : arr.firstObject;
+            if ([chosen isKindOfClass:[NSString class]]) {
+                result[key] = chosen;
+            }
+        } else if ([value isKindOfClass:[NSString class]]) {
+            result[key] = value;
+        } else if ([value isKindOfClass:[NSDictionary class]]) {
+            id rawVal = ((NSDictionary *)value)[@"value"];
+            if ([rawVal isKindOfClass:[NSString class]] && [rawVal hasPrefix:@"#"]) {
+                result[key] = rawVal;
             }
         }
     }
@@ -199,49 +207,109 @@ NSDictionary* getSemantic() {
 }
 
 UIColor* colorFromHexString(NSString *hexString) {
-	unsigned rgbValue = 0;
-	NSScanner *scanner = [NSScanner scannerWithString:hexString];
-	[scanner setScanLocation: 1];
-	[scanner scanHexInt: &rgbValue];
+    if (![hexString isKindOfClass:[NSString class]]) return nil;
 
-	return [UIColor colorWithRed:((rgbValue & 0xFF0000) >> 16)/255.0 green:((rgbValue & 0xFF00) >> 8)/255.0 blue:(rgbValue & 0xFF)/255.0 alpha:1.0];
+    NSString *cleaned = [[hexString stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] uppercaseString];
+    if ([cleaned hasPrefix:@"#"]) {
+        cleaned = [cleaned substringFromIndex:1];
+    }
+
+    unsigned long long hexValue = 0;
+    NSScanner *scanner = [NSScanner scannerWithString:cleaned];
+    if (![scanner scanHexLongLong:&hexValue]) return nil;
+
+    CGFloat r = 0, g = 0, b = 0, a = 1.0;
+    if (cleaned.length == 6) {
+        r = ((hexValue & 0xFF0000) >> 16) / 255.0;
+        g = ((hexValue & 0x00FF00) >> 8) / 255.0;
+        b = (hexValue & 0x0000FF) / 255.0;
+    } else if (cleaned.length == 8) {
+        r = ((hexValue & 0xFF000000) >> 24) / 255.0;
+        g = ((hexValue & 0x00FF0000) >> 16) / 255.0;
+        b = ((hexValue & 0x0000FF00) >> 8) / 255.0;
+        a = (hexValue & 0x000000FF) / 255.0;
+    } else if (cleaned.length == 3) {
+        r = (((hexValue & 0xF00) >> 8) * 17) / 255.0;
+        g = (((hexValue & 0x0F0) >> 4) * 17) / 255.0;
+        b = ((hexValue & 0x00F) * 17) / 255.0;
+    } else {
+        return nil;
+    }
+
+    return [UIColor colorWithRed:r green:g blue:b alpha:a];
 }
 
 UIColor* getColor(NSString *name, NSString *kind) {
-	if ([kind isEqual:@"semantic"]) {
-	    NSDictionary *semanticColors = nil;
-		if (!semanticColors) {
-			semanticColors = getSemantic();
-		}
+    if ([kind isEqual:@"semantic"]) {
+        NSDictionary *semanticColors = getSemantic();
+        if (!semanticColors || ![semanticColors objectForKey:name]) {
+            return NULL;
+        }
 
-		if (![semanticColors objectForKey:name]) {
-			return NULL;
-		}
+        NSString *value = semanticColors[name];
+        return colorFromHexString(value);
+    }
+    return nil;
+}
 
-		NSString *value = semanticColors[name];
-		UIColor *color;
-
-		color = colorFromHexString(value);
-		return color;
-	}
-	return nil;
+static BOOL isIOS26OrNewer(void) {
+    static BOOL result = NO;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSOperatingSystemVersion ver = [[NSProcessInfo processInfo] operatingSystemVersion];
+        result = (ver.majorVersion >= 26);
+    });
+    return result;
 }
 
 //Perform Black Magic
 BOOL isThemeLight(UIColor *color) {
-  CGFloat r, g, b;
-  [color getRed:&r green:&g blue:&b alpha:NULL];
-  CGFloat luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  if (luminance > 0.70) {
-    return TRUE;
-  }
-  return FALSE;
+    if (!color) return FALSE;
+    CGFloat r = 0, g = 0, b = 0;
+    [color getRed:&r green:&g blue:&b alpha:NULL];
+    CGFloat luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return luminance > 0.70;
+}
+
+static const NSInteger kRainKeyboardTintTag = 0x5241494E;
+
+static UIColor *getActiveKeyboardColor(void) {
+    return getColor(@"KEYBOARD", @"semantic") ?: getColor(@"BACKGROUND_PRIMARY", @"semantic");
+}
+
+static void applyModernKeyboardTint(UIView *view, UIColor *color, CGFloat alpha) {
+    if (!view) return;
+
+    UIView *tintView = [view viewWithTag:kRainKeyboardTintTag];
+    if (!color) {
+        [tintView removeFromSuperview];
+        return;
+    }
+
+    if (!tintView) {
+        tintView = [[UIView alloc] initWithFrame:view.bounds];
+        tintView.tag = kRainKeyboardTintTag;
+        tintView.userInteractionEnabled = NO;
+        tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [view insertSubview:tintView atIndex:0];
+    } else if (view.subviews.firstObject != tintView) {
+        [view sendSubviewToBack:tintView];
+    }
+
+    tintView.frame = view.bounds;
+    tintView.backgroundColor = [color colorWithAlphaComponent:alpha];
+    tintView.layer.cornerRadius = view.layer.cornerRadius;
+    tintView.layer.maskedCorners = view.layer.maskedCorners;
+    tintView.clipsToBounds = YES;
 }
 
 @interface UIKeyboard : UIView
 @end
 
 @interface UIKeyboardDockView : UIView
+@end
+
+@interface UIKBBackdropView : UIView
 @end
 
 @interface TUIPredictionView : UIView
@@ -264,22 +332,59 @@ BOOL isThemeLight(UIColor *color) {
 
 	id originalKeyboardColor;
 
+	%hook UIKBBackdropView
+	- (void)didMoveToWindow {
+		%orig;
+		if (!isIOS26OrNewer()) return;
+
+		UIColor *color = getActiveKeyboardColor();
+		applyModernKeyboardTint(self, color, 0.72);
+	}
+
+	- (void)layoutSubviews {
+		%orig;
+		if (!isIOS26OrNewer()) return;
+
+		UIColor *color = getActiveKeyboardColor();
+		applyModernKeyboardTint(self, color, 0.72);
+	}
+	%end
+
 	%hook UIKeyboard
 	- (void)didMoveToWindow {
 		%orig;
 
-		id color = getColor(@"KEYBOARD", @"semantic") ?: getColor(@"BACKGROUND_PRIMARY", @"semantic");
+		UIColor *color = getActiveKeyboardColor();
 
-        [%c(UIKBRenderConfig) refreshKeyboard];
+		if (isIOS26OrNewer()) {
+			[self setBackgroundColor:[UIColor clearColor]];
+			if (@available(iOS 13.0, *)) {
+				self.overrideUserInterfaceStyle = color
+					? (isThemeLight(color) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark)
+					: UIUserInterfaceStyleUnspecified;
+			}
+			applyModernKeyboardTint(self, color, 0.65);
+			return;
+		}
 
-		if (originalKeyboardColor != nil && originalKeyboardColor != color) {
+		[%c(UIKBRenderConfig) refreshKeyboard];
+
+		if (originalKeyboardColor == nil) {
 			originalKeyboardColor = [self backgroundColor];
 		}
 		if (color != nil) {
-				[self setBackgroundColor:color];
-			} else {
+			[self setBackgroundColor:color];
+		} else {
 			[self setBackgroundColor:originalKeyboardColor];
 		}
+	}
+
+	- (void)layoutSubviews {
+		%orig;
+		if (!isIOS26OrNewer()) return;
+
+		UIColor *color = getActiveKeyboardColor();
+		applyModernKeyboardTint(self, color, 0.65);
 	}
 
 	%end
@@ -289,13 +394,24 @@ BOOL isThemeLight(UIColor *color) {
 	- (void)didMoveToWindow {
 		%orig;
 
-		id color = getColor(@"KEYBOARD", @"semantic") ?: getColor(@"BACKGROUND_PRIMARY", @"semantic");
-		if (originalKeyboardColor != nil && originalKeyboardColor != color) {
+		UIColor *color = getActiveKeyboardColor();
+
+		if (isIOS26OrNewer()) {
+			[self setBackgroundColor:[UIColor clearColor]];
+			if (@available(iOS 13.0, *)) {
+				self.overrideUserInterfaceStyle = color
+					? (isThemeLight(color) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark)
+					: UIUserInterfaceStyleUnspecified;
+			}
+			return;
+		}
+
+		if (originalKeyboardColor == nil) {
 			originalKeyboardColor = [self backgroundColor];
 		}
 		if (color != nil) {
-				[self setBackgroundColor:color];
-			} else {
+			[self setBackgroundColor:color];
+		} else {
 			[self setBackgroundColor:originalKeyboardColor];
 		}
 	}
@@ -305,17 +421,21 @@ BOOL isThemeLight(UIColor *color) {
 	%hook UIKBRenderConfig
 
 	- (void)setLightKeyboard:(BOOL)arg1 {
-	    %orig(isThemeLight(getColor(@"KEYBOARD", @"semantic") ?: getColor(@"BACKGROUND_PRIMARY", @"semantic")));
-    }
+		if (isIOS26OrNewer()) {
+			%orig;
+			return;
+		}
+		%orig(isThemeLight(getActiveKeyboardColor()));
+	}
 
-    %new
-    +(void)refreshKeyboard {
-       	[[self darkConfig] setLightKeyboard:TRUE];
-    	[[self defaultConfig] setLightKeyboard:TRUE];
-    	[[self defaultEmojiConfig] setLightKeyboard:TRUE];
-    	[[self lowQualityDarkConfig] setLightKeyboard:TRUE];
-
-    }
+	%new
+	+(void)refreshKeyboard {
+		if (isIOS26OrNewer()) return;
+		[[self darkConfig] setLightKeyboard:TRUE];
+		[[self defaultConfig] setLightKeyboard:TRUE];
+		[[self defaultEmojiConfig] setLightKeyboard:TRUE];
+		[[self lowQualityDarkConfig] setLightKeyboard:TRUE];
+	}
 
 	%end
 
@@ -323,9 +443,19 @@ BOOL isThemeLight(UIColor *color) {
 	- (void)didMoveToWindow {
 		%orig;
 
+		UIColor *color = getActiveKeyboardColor();
 
-		id color = getColor(@"KEYBOARD", @"semantic") ?: getColor(@"BACKGROUND_PRIMARY", @"semantic");
-		if (originalKeyboardColor != nil && originalKeyboardColor != color) {
+		if (isIOS26OrNewer()) {
+			[self setBackgroundColor:[UIColor clearColor]];
+			if (@available(iOS 13.0, *)) {
+				self.overrideUserInterfaceStyle = color
+					? (isThemeLight(color) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark)
+					: UIUserInterfaceStyleUnspecified;
+			}
+			return;
+		}
+
+		if (originalKeyboardColor == nil) {
 			originalKeyboardColor = [self backgroundColor];
 		}
 		if (color != nil) {
@@ -349,13 +479,24 @@ BOOL isThemeLight(UIColor *color) {
 	- (void)didMoveToWindow {
 		%orig;
 
-		id color = getColor(@"KEYBOARD", @"semantic") ?: getColor(@"BACKGROUND_PRIMARY", @"semantic");
-		if (originalKeyboardColor != nil && originalKeyboardColor != color) {
+		UIColor *color = getActiveKeyboardColor();
+
+		if (isIOS26OrNewer()) {
+			if (@available(iOS 13.0, *)) {
+				self.overrideUserInterfaceStyle = color
+					? (isThemeLight(color) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark)
+					: UIUserInterfaceStyleUnspecified;
+			}
+			applyModernKeyboardTint(self, color, 0.72);
+			return;
+		}
+
+		if (originalKeyboardColor == nil) {
 			originalKeyboardColor = [self backgroundColor];
 		}
 		if (color != nil) {
-				[self setBackgroundColor:color];
-			} else {
+			[self setBackgroundColor:color];
+		} else {
 			[self setBackgroundColor:originalKeyboardColor];
 		}
 	}
