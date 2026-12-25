@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-tweak:
-    runs-on: macos-14
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
@@ -18,45 +18,56 @@ jobs:
       - name: Prepare Theos
         uses: Randomblock1/theos-action@v1
 
-      - name: Set GNU Make path
-        run: |
-          echo "PATH=$(brew --prefix make)/libexec/gnubin:$PATH" >> $GITHUB_ENV
-
       - name: Build package
         run: make package
 
       - name: Repack RainTweak.ipa with new RainTweak.dylib
         run: |
           set -euo pipefail
+          pip install -q lief
           curl -fSL -o base.ipa "https://github.com/ra1ncord/RainTweak/releases/download/v1.2.0/RainTweak.ipa"
           mkdir -p ipa_work
           unzip -q base.ipa -d ipa_work
 
           OLD_DYLIB=$(find ipa_work/Payload -name "RainTweak.dylib" | head -n 1)
           echo "Found existing dylib: $OLD_DYLIB"
-          echo "=== OLD otool -L ==="
-          otool -L "$OLD_DYLIB"
-          echo "=== NEW otool -L (before fixup) ==="
-          otool -L .theos/obj/RainTweak.dylib
 
-          OLD_ID=$(otool -D "$OLD_DYLIB" | tail -n 1 | xargs)
-          OLD_SUBSTRATE=$(otool -L "$OLD_DYLIB" | grep -iE "substrate|ellekit|orion" | awk '{print $1}' | head -n 1 || true)
-          NEW_SUBSTRATE=$(otool -L .theos/obj/RainTweak.dylib | grep -iE "substrate|ellekit|orion" | awk '{print $1}' | head -n 1 || true)
+          python3 - "$OLD_DYLIB" ".theos/obj/RainTweak.dylib" "new_RainTweak.dylib" <<'PY'
+          import sys, lief
 
-          cp .theos/obj/RainTweak.dylib new_RainTweak.dylib
-          if [ -n "$OLD_ID" ]; then
-            install_name_tool -id "$OLD_ID" new_RainTweak.dylib
+          old_path, new_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          old_fat = lief.MachO.parse(old_path)
+          new_fat = lief.MachO.parse(new_path)
+
+          old_bin = old_fat.at(0)
+          new_bin = new_fat.at(0)
+
+          old_id = old_bin.dylib_command.name if old_bin.has_dylib_command else None
+          old_sub = next((l.name for l in old_bin.libraries if any(k in l.name.lower() for k in ("substrate", "ellekit", "orion"))), None)
+          print("OLD id:", old_id, "OLD sub:", old_sub)
+
+          if old_id and new_bin.has_dylib_command:
+              new_bin.dylib_command.name = old_id
+
+          if old_sub:
+              for lib in new_bin.libraries:
+                  if any(k in lib.name.lower() for k in ("substrate", "ellekit", "orion")):
+                      print("Rewriting dep:", lib.name, "->", old_sub)
+                      lib.name = old_sub
+
+          if new_bin.has_code_signature:
+              new_bin.remove_signature()
+
+          new_bin.write(out_path)
+          PY
+
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -S new_RainTweak.dylib
+          elif [ -x "$THEOS/toolchain/linux/iphone/bin/ldid" ]; then
+            "$THEOS/toolchain/linux/iphone/bin/ldid" -S new_RainTweak.dylib
           fi
-          if [ -n "$OLD_SUBSTRATE" ] && [ -n "$NEW_SUBSTRATE" ] && [ "$OLD_SUBSTRATE" != "$NEW_SUBSTRATE" ]; then
-            install_name_tool -change "$NEW_SUBSTRATE" "$OLD_SUBSTRATE" new_RainTweak.dylib
-          fi
 
-          echo "=== NEW otool -L (after fixup) ==="
-          otool -L new_RainTweak.dylib
-
-          codesign -f -s - new_RainTweak.dylib
           cp new_RainTweak.dylib "$OLD_DYLIB"
-
           (cd ipa_work && zip -qry ../RainTweak-ios27.ipa Payload)
           ls -lh RainTweak-ios27.ipa
 
