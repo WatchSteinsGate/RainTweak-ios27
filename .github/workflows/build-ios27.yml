@@ -42,12 +42,15 @@ jobs:
           old_bin = old_fat.at(0)
           new_bin = new_fat.at(0)
 
-          old_id = old_bin.dylib_command.name if old_bin.has_dylib_command else None
+          old_id_cmd = next((c for c in old_bin.commands if "ID_DYLIB" in str(c.command)), None)
+          new_id_cmd = next((c for c in new_bin.commands if "ID_DYLIB" in str(c.command)), None)
+          old_id = old_id_cmd.name if old_id_cmd else None
           old_sub = next((l.name for l in old_bin.libraries if any(k in l.name.lower() for k in ("substrate", "ellekit", "orion"))), None)
           print("OLD id:", old_id, "OLD sub:", old_sub)
 
-          if old_id and new_bin.has_dylib_command:
-              new_bin.dylib_command.name = old_id
+          if old_id and new_id_cmd:
+              print("Rewriting id:", new_id_cmd.name, "->", old_id)
+              new_id_cmd.name = old_id
 
           if old_sub:
               for lib in new_bin.libraries:
